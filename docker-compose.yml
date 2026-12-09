@@ -1,0 +1,94 @@
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 20s
+
+x-api: &api
+  <<: *hardened
+  build: { context: ., dockerfile: apps/api/Dockerfile }
+  depends_on:
+    postgres: { condition: service_healthy }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: matterevals
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: matterevals
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U matterevals"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    <<: *api
+    environment:
+      DATABASE_URL: postgres://matterevals:${POSTGRES_PASSWORD}@postgres:5432/matterevals
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-120}
+      RUN_RATE_LIMIT_PER_MINUTE: ${RUN_RATE_LIMIT_PER_MINUTE:-10}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      APP_ENV: ${APP_ENV:-development}
+      GIT_SHA: ${GIT_SHA:-}
+      # Dev and CI only, so vendors can point at the bundled mock vendor. Never set it in production.
+      ALLOW_INSECURE_VENDOR_URLS: ${ALLOW_INSECURE_VENDOR_URLS:-false}
+    ports: ["${API_PORT:-3000}:3000"]
+
+  worker:
+    <<: *api
+    command: ["node", "dist/worker.js"]
+    environment:
+      DATABASE_URL: postgres://matterevals:${POSTGRES_PASSWORD}@postgres:5432/matterevals
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      JUDGE_MODEL: ${JUDGE_MODEL:-claude-opus-5-5}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-4}
+      VENDOR_TIMEOUT_MS: ${VENDOR_TIMEOUT_MS:-60000}
+      ALLOW_INSECURE_VENDOR_URLS: ${ALLOW_INSECURE_VENDOR_URLS:-false}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      APP_ENV: ${APP_ENV:-development}
+      GIT_SHA: ${GIT_SHA:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9091/healthz"]
+      interval: 30s
+
+  # Two stand-in legal AI tools (/ and /sloppy) for local runs, smoke, e2e and load tests. Not for production.
+  mock-vendor:
+    <<: *hardened
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    command: ["node", "dist/dev/mock-vendor.js"]
+    profiles: [dev]
+    environment:
+      PORT: "4000"
+      MOCK_DELAY_MS: ${MOCK_DELAY_MS:-50}
+    ports: ["${MOCK_VENDOR_PORT:-4000}:4000"]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/healthz"]
+      interval: 10s
+
+  web:
+    <<: *hardened
+    build: { context: ., dockerfile: apps/web/Dockerfile }
+    environment:
+      API_URL: http://api:3000
+      # The team's API key; the web app sends it server-side only. Create one with: docker compose exec api node dist/keys.js web
+      WEB_API_KEY: ${WEB_API_KEY:-}
+    ports: ["${WEB_PORT:-3001}:3001"]
+    tmpfs: [/app/apps/web/.next/cache]
+    depends_on:
+      api: { condition: service_healthy }
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    volumes: ["./ops/prometheus:/etc/prometheus:ro"]
+    ports: ["${PROMETHEUS_PORT:-9090}:9090"]
+    depends_on: [api, worker]
+
+volumes:
+  pgdata:
