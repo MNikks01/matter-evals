@@ -2,6 +2,8 @@
 
 Private eval sets for legal AI. A firm turns questions from its own matters into a Q&A set with the answers its lawyers would accept. It then runs each legal AI vendor on that set: by calling the vendor's API, or by uploading the answers it collected from the vendor's UI. Required authorities are checked in code, and Claude judges each answer against the reference. Lawyers review the answers that matter, and their verdicts override the judge. The report compares vendors side by side and says how often the judge agreed with the lawyers.
 
+![matter-evals demo](docs/demo.gif)
+
 Public legal benchmarks measure a model on someone else's questions. This tool measures a vendor on the firm's own work, keeps the set private, and puts a lawyer's verdict above the model's.
 
 ## Features
